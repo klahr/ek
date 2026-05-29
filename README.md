@@ -59,6 +59,7 @@ ek -v   # show version
 | `backspace`     | re-root to the parent directory (go up one level)         |
 | `.`             | re-root the tree at the highlighted folder                |
 | `enter`         | open a new terminal: shell in a dir, `$EDITOR` on a file  |
+| `o`             | open in the OS-associated program (`xdg-open` / `open`)   |
 | `H`             | toggle hidden files                                       |
 | `/`             | open the ripgrep search modal                             |
 | `r`             | reload the tree                                           |

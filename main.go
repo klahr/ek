@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -419,6 +420,38 @@ func openEditor(file string, line int) tea.Cmd {
 	return spawnTerminal(filepath.Dir(file), parts)
 }
 
+// osOpenCommand returns the OS default-application launcher and its arguments
+// for opening path: xdg-open on Linux/BSD, open on macOS, rundll32 on Windows.
+// The returned name is suitable for exec.LookPath, so callers can check the
+// launcher is present before spawning.
+func osOpenCommand(path string) (string, []string) {
+	switch runtime.GOOS {
+	case "darwin":
+		return "open", []string{path}
+	case "windows":
+		return "rundll32", []string{"url.dll,FileProtocolHandler", path}
+	default:
+		return "xdg-open", []string{path}
+	}
+}
+
+// openWith hands `path` to the OS's default-application launcher, detached
+// from the TUI. On a directory this opens the file manager; on a file,
+// whatever program is associated with its type (e.g. an image in Krita). The
+// launcher returns immediately, so the GUI app's lifetime is independent of ek.
+func openWith(path string) tea.Cmd {
+	return func() tea.Msg {
+		name, args := osOpenCommand(path)
+		c := exec.Command(name, args...)
+		c.Stdin, c.Stdout, c.Stderr = nil, nil, nil
+		if err := c.Start(); err != nil {
+			return spawnFinishedMsg{err}
+		}
+		go func() { _ = c.Wait() }()
+		return nil
+	}
+}
+
 func (m model) Init() tea.Cmd { return nil }
 
 func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -559,6 +592,19 @@ func (m model) onKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	case "backspace":
 		return m.goUp(), nil
+
+	case "o":
+		if len(m.rows) == 0 {
+			return m, nil
+		}
+		path := m.rows[m.cursor].path
+		opener, _ := osOpenCommand(path)
+		if _, err := exec.LookPath(opener); err != nil {
+			m.msg = opener + " not found in PATH"
+			m.msgIsErr = true
+			return m, nil
+		}
+		return m, openWith(path)
 
 	case "enter":
 		if len(m.rows) == 0 {
@@ -885,7 +931,7 @@ func (m model) View() string {
 	case m.msg != "":
 		b.WriteString(helpStyle.Render(m.msg))
 	default:
-		b.WriteString(helpStyle.Render("j/k move · h/l collapse/expand · ⌫ up · . root here · / rg · H hidden · gg/G top/bot · space toggle · r reload · ⏎ open · q quit"))
+		b.WriteString(helpStyle.Render("j/k move · h/l collapse/expand · ⌫ up · . root here · / rg · H hidden · gg/G top/bot · space toggle · r reload · ⏎ edit/shell · o open · q quit"))
 	}
 	return b.String()
 }
@@ -997,6 +1043,9 @@ func usage() {
 	fmt.Println("  enter         spawn a new $TERM window:")
 	fmt.Println("                  on dir  → shell in that folder")
 	fmt.Println("                  on file → $EDITOR <file>")
+	fmt.Println("  o             open in the OS-associated program (xdg-open/open):")
+	fmt.Println("                  on dir  → file manager")
+	fmt.Println("                  on file → e.g. an image in Krita")
 	fmt.Println("  .             re-root tree at the highlighted folder")
 	fmt.Println("  H             toggle hidden files")
 	fmt.Println("  /             open the ripgrep search modal")
