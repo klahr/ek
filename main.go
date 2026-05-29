@@ -16,7 +16,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 )
 
-const version = "0.1.0"
+const version = "0.1.2"
 
 // Styles use ANSI base colors (0-15) so they map to the user's terminal
 // palette. The cursor uses reverse video, letting the terminal pick the
