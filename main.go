@@ -16,7 +16,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 )
 
-const version = "0.2.0"
+const version = "0.3.0"
 
 // Styles use ANSI base colors (0-15) so they map to the user's terminal
 // palette. The cursor uses reverse video, letting the terminal pick the
@@ -428,6 +428,27 @@ func openEditor(file string, line int) tea.Cmd {
 	return spawnTerminal(filepath.Dir(file), parts)
 }
 
+// pagerCommand returns the user's pager from $PAGER, split into command and
+// arguments, defaulting to `less -R` (the -R lets ANSI colour from a
+// syntax-highlighting $PAGER pass through). The first element is the binary,
+// suitable for exec.LookPath.
+func pagerCommand() []string {
+	if p := strings.Fields(os.Getenv("PAGER")); len(p) > 0 {
+		return p
+	}
+	return []string{"less", "-R"}
+}
+
+// openPager opens file in the given pager command, suspending the TUI and
+// reusing ek's terminal until the pager exits. A pager is a transient,
+// read-only peek, so — unlike $EDITOR, which gets its own window — it runs
+// inline via tea.ExecProcess, which restores the alt-screen on return.
+func openPager(pager []string, file string) tea.Cmd {
+	args := append(append([]string{}, pager[1:]...), file)
+	c := exec.Command(pager[0], args...)
+	return tea.ExecProcess(c, func(err error) tea.Msg { return spawnFinishedMsg{err} })
+}
+
 // osOpenCommand returns the OS default-application launcher and its arguments
 // for opening path: xdg-open on Linux/BSD, open on macOS, rundll32 on Windows.
 // The returned name is suitable for exec.LookPath, so callers can check the
@@ -600,6 +621,24 @@ func (m model) onKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	case "backspace":
 		return m.goUp(), nil
+
+	case "p":
+		if len(m.rows) == 0 {
+			return m, nil
+		}
+		n := m.rows[m.cursor]
+		if n.isDir {
+			m.msg = "nothing to preview — that's a directory"
+			m.msgIsErr = false
+			return m, nil
+		}
+		pager := pagerCommand()
+		if _, err := exec.LookPath(pager[0]); err != nil {
+			m.msg = pager[0] + " not found in PATH"
+			m.msgIsErr = true
+			return m, nil
+		}
+		return m, openPager(pager, n.path)
 
 	case "o":
 		if len(m.rows) == 0 {
@@ -945,7 +984,7 @@ func (m model) View() string {
 	case m.msg != "":
 		b.WriteString(helpStyle.Render(m.msg))
 	default:
-		b.WriteString(helpStyle.Render("j/k move · h/l collapse/expand · ⌫ up · . root here · / rg · H hidden · gg/G top/bot · space toggle · r reload · ⏎ edit/shell · o open · q quit"))
+		b.WriteString(helpStyle.Render("j/k move · h/l collapse/expand · ⌫ up · . root here · / rg · p page · H hidden · gg/G top/bot · space toggle · r reload · ⏎ edit/shell · o open · q quit"))
 	}
 	return b.String()
 }
@@ -1058,6 +1097,7 @@ func usage() {
 	fmt.Println("                  on dir  → file manager")
 	fmt.Println("                  on file → e.g. an image in Krita")
 	fmt.Println("  .             re-root tree at the highlighted folder")
+	fmt.Println("  p             page the highlighted file through $PAGER (less)")
 	fmt.Println("  H             toggle hidden files")
 	fmt.Println("  /             open the ripgrep search modal")
 	fmt.Println("                  type to filter live; ↑↓ navigate; ⏎ opens at line; esc cancels")

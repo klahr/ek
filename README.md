@@ -58,6 +58,7 @@ ek -v   # show version
 | `space`         | toggle directory open/closed                              |
 | `backspace`     | re-root to the parent directory (go up one level)         |
 | `.`             | re-root the tree at the highlighted folder                |
+| `p`             | page the highlighted file through `$PAGER` (`less` by default) |
 | `enter`         | open a new terminal: shell in a dir, `$EDITOR` on a file  |
 | `o`             | open in the OS-associated program (`xdg-open` / `open`)   |
 | `H`             | toggle hidden files                                       |
@@ -82,4 +83,5 @@ cancel.
 
 Colors use the 16 ANSI base colors, so they adapt to your terminal's theme.
 The `$EDITOR` and `$TERM` environment variables control which editor and
-terminal emulator ek spawns (falling back to `vi` and an inline shell).
+terminal emulator ek spawns (falling back to `vi` and an inline shell), and
+`$PAGER` controls what `p` pages files through (falling back to `less`).
