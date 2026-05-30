@@ -16,7 +16,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 )
 
-const version = "0.1.2"
+const version = "0.2.0"
 
 // Styles use ANSI base colors (0-15) so they map to the user's terminal
 // palette. The cursor uses reverse video, letting the terminal pick the
@@ -248,28 +248,29 @@ func (m *model) rebuildRows() {
 	}
 }
 
+// clampOffset scrolls offset so cursor stays within a viewport of height h.
+func clampOffset(offset, cursor, h int) int {
+	if h <= 0 {
+		return offset
+	}
+	if cursor < offset {
+		offset = cursor
+	}
+	if cursor >= offset+h {
+		offset = cursor - h + 1
+	}
+	if offset < 0 {
+		return 0
+	}
+	return offset
+}
+
 func (m *model) ensureVisible() {
-	avail := m.viewportHeight()
-	if avail <= 0 {
-		return
-	}
-	if m.cursor < m.offset {
-		m.offset = m.cursor
-	}
-	if m.cursor >= m.offset+avail {
-		m.offset = m.cursor - avail + 1
-	}
-	if m.offset < 0 {
-		m.offset = 0
-	}
+	m.offset = clampOffset(m.offset, m.cursor, m.viewportHeight())
 }
 
 func (m model) viewportHeight() int {
-	h := m.height - 4 // header + blank + blank + help
-	if h < 1 {
-		return 1
-	}
-	return h
+	return max(1, m.height-4) // header + blank + blank + help
 }
 
 type spawnFinishedMsg struct{ err error }
@@ -369,12 +370,14 @@ func runRipgrep(id int, dir, query string, hidden bool) tea.Cmd {
 		}
 
 		hits := make([]rgHit, 0, 64)
+		truncated := false
 		sc := bufio.NewScanner(stdout)
 		sc.Buffer(make([]byte, 64*1024), 256*1024) // allow long match lines
 		for sc.Scan() {
 			if h, ok := parseRgVimgrepLine(sc.Text()); ok {
 				hits = append(hits, h)
 				if len(hits) >= maxResults {
+					truncated = true
 					break
 				}
 			}
@@ -382,6 +385,11 @@ func runRipgrep(id int, dir, query string, hidden bool) tea.Cmd {
 		// Force rg to stop and reap, regardless of why we stopped reading.
 		_ = c.Process.Kill()
 		_ = c.Wait()
+		// A scan error (e.g. an over-long line) only matters when we drained
+		// the stream ourselves and got nothing; partial hits are kept as-is.
+		if err := sc.Err(); err != nil && !truncated && len(hits) == 0 {
+			return rgResultMsg{id: id, err: err}
+		}
 		return rgResultMsg{id: id, hits: hits}
 	}
 }
@@ -708,28 +716,12 @@ func (m model) scheduleSearch() (model, tea.Cmd) {
 }
 
 func (m *model) ensureSearchVisible() {
-	h := m.searchViewportHeight()
-	if h <= 0 {
-		return
-	}
-	if m.searchCursor < m.searchOffset {
-		m.searchOffset = m.searchCursor
-	}
-	if m.searchCursor >= m.searchOffset+h {
-		m.searchOffset = m.searchCursor - h + 1
-	}
-	if m.searchOffset < 0 {
-		m.searchOffset = 0
-	}
+	m.searchOffset = clampOffset(m.searchOffset, m.searchCursor, m.searchViewportHeight())
 }
 
 func (m model) searchViewportHeight() int {
 	// Reserved rows: header(2) + blank before input(1) + input(1) + status(1) = 5
-	h := m.height - 5
-	if h < 1 {
-		return 1
-	}
-	return h
+	return max(1, m.height-5)
 }
 
 func (m model) collapseOrParent() model {
@@ -737,7 +729,10 @@ func (m model) collapseOrParent() model {
 		return m
 	}
 	n := m.rows[m.cursor]
-	if n.isDir && n.expanded && n != m.root {
+	if n == m.root {
+		return m.goUp()
+	}
+	if n.isDir && n.expanded {
 		n.expanded = false
 		m.rebuildRows()
 		m.ensureVisible()
@@ -760,6 +755,16 @@ func (m *model) cursorToNode(target *node) {
 	}
 }
 
+// loadNode loads n's children if needed, recording any error on the model.
+func (m *model) loadNode(n *node) bool {
+	if err := n.load(m.showHidden); err != nil {
+		m.msg = err.Error()
+		m.msgIsErr = true
+		return false
+	}
+	return true
+}
+
 func (m model) expandOrDescend() model {
 	if len(m.rows) == 0 {
 		return m
@@ -768,12 +773,8 @@ func (m model) expandOrDescend() model {
 	if !n.isDir {
 		return m
 	}
-	if !n.loaded {
-		if err := n.load(m.showHidden); err != nil {
-			m.msg = err.Error()
-			m.msgIsErr = true
-			return m
-		}
+	if !m.loadNode(n) {
+		return m
 	}
 	if !n.expanded {
 		n.expanded = true
@@ -799,18 +800,22 @@ func (m model) setRootToSelection() model {
 	if target == m.root.path {
 		return m
 	}
+	m.reroot(target)
+	return m
+}
+
+// reroot replaces the tree's root with target, resetting cursor and scroll.
+// On a load error it records the error and leaves the old root in place.
+func (m *model) reroot(target string) {
 	r := &node{path: target, name: filepath.Base(target), isDir: true, expanded: true}
-	if err := r.load(m.showHidden); err != nil {
-		m.msg = err.Error()
-		m.msgIsErr = true
-		return m
+	if !m.loadNode(r) {
+		return
 	}
 	m.root = r
 	m.cursor = 0
 	m.offset = 0
 	m.rebuildRows()
 	m.ensureVisible()
-	return m
 }
 
 func (m model) goUp() model {
@@ -821,16 +826,7 @@ func (m model) goUp() model {
 		return m
 	}
 	prevRootPath := m.root.path
-	r := &node{path: parent, name: filepath.Base(parent), isDir: true, expanded: true}
-	if err := r.load(m.showHidden); err != nil {
-		m.msg = err.Error()
-		m.msgIsErr = true
-		return m
-	}
-	m.root = r
-	m.cursor = 0
-	m.offset = 0
-	m.rebuildRows()
+	m.reroot(parent)
 	// Park the cursor on the directory we just came from, if visible.
 	for i, row := range m.rows {
 		if row.path == prevRootPath {
@@ -850,12 +846,8 @@ func (m model) toggle() model {
 	if !n.isDir {
 		return m
 	}
-	if !n.loaded {
-		if err := n.load(m.showHidden); err != nil {
-			m.msg = err.Error()
-			m.msgIsErr = true
-			return m
-		}
+	if !m.loadNode(n) {
+		return m
 	}
 	n.expanded = !n.expanded
 	m.rebuildRows()
@@ -900,6 +892,30 @@ func (m *model) reload(n *node) {
 	n.expanded = true
 }
 
+// rootLabel is the label shown for the tree's root folder: "~" when it is the
+// user's home directory, otherwise ".".
+func rootLabel(p string) string {
+	if home, err := os.UserHomeDir(); err == nil && home != "" && p == home {
+		return "~"
+	}
+	return "."
+}
+
+// displayPath abbreviates the user's home directory to "~".
+func displayPath(p string) string {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return p
+	}
+	if p == home {
+		return "~"
+	}
+	if strings.HasPrefix(p, home+string(os.PathSeparator)) {
+		return "~" + p[len(home):]
+	}
+	return p
+}
+
 func (m model) View() string {
 	if m.height == 0 {
 		return ""
@@ -909,9 +925,7 @@ func (m model) View() string {
 	}
 	var b strings.Builder
 
-	b.WriteString(headerStyle.Render(" ek")) // nf-fa-tree
-	b.WriteString("  ")
-	b.WriteString(pathStyle.Render(m.root.path))
+	b.WriteString(pathStyle.Render(displayPath(m.root.path)))
 	b.WriteString("\n\n")
 
 	avail := m.viewportHeight()
@@ -941,24 +955,24 @@ func (m model) viewSearch() string {
 
 	b.WriteString(headerStyle.Render(" search")) // nf-fa-search
 	b.WriteString("  ")
-	b.WriteString(pathStyle.Render(m.root.path))
+	b.WriteString(pathStyle.Render(displayPath(m.root.path)))
 	b.WriteString("\n\n")
 
 	// Results, padded so the input stays anchored at the bottom.
 	avail := m.searchViewportHeight()
 	end := min(m.searchOffset+avail, len(m.results))
-	rendered := 0
 	for i := m.searchOffset; i < end; i++ {
 		b.WriteString(m.renderHit(m.results[i], i == m.searchCursor))
 		b.WriteString("\n")
-		rendered++
 	}
-	for i := rendered; i < avail; i++ {
+	for i := end - m.searchOffset; i < avail; i++ {
 		b.WriteString("\n")
 	}
 
 	b.WriteString("\n")
-	b.WriteString(pathStyle.Render("/") + m.query + cursorStyle.Render(" "))
+	b.WriteString(pathStyle.Render("/"))
+	b.WriteString(m.query)
+	b.WriteString(cursorStyle.Render(" "))
 	b.WriteString("\n")
 
 	status := m.searchStatus
@@ -977,14 +991,20 @@ func (m model) renderHit(h rgHit, selected bool) string {
 		text = string(r[:previewMax]) + "…"
 	}
 	line := dirStyle.Render(loc) + "  " + fileStyle.Render(text)
-	if selected {
-		w := m.width
-		if w <= 0 {
-			w = lipgloss.Width(line)
-		}
-		return cursorStyle.Render(padRight(line, w))
+	return m.highlight(line, selected)
+}
+
+// highlight renders line as the cursor row (reverse video, padded to the full
+// width) when selected, otherwise unchanged.
+func (m model) highlight(line string, selected bool) string {
+	if !selected {
+		return line
 	}
-	return line
+	w := m.width
+	if w <= 0 {
+		w = lipgloss.Width(line)
+	}
+	return cursorStyle.Render(padRight(line, w))
 }
 
 func (m model) renderRow(n *node, selected bool) string {
@@ -995,7 +1015,7 @@ func (m model) renderRow(n *node, selected bool) string {
 	var icon, label string
 	switch {
 	case n == m.root:
-		icon, label = nfFolderOpen, "."
+		icon, label = nfFolderOpen, rootLabel(n.path)
 	case n.isDir && n.expanded:
 		icon, label = nfFolderOpen, n.name
 	case n.isDir:
@@ -1008,16 +1028,7 @@ func (m model) renderRow(n *node, selected bool) string {
 		style = dirStyle
 	}
 	sb.WriteString(style.Render(icon + "  " + label))
-
-	line := sb.String()
-	if selected {
-		w := m.width
-		if w <= 0 {
-			w = lipgloss.Width(line)
-		}
-		return cursorStyle.Render(padRight(line, w))
-	}
-	return line
+	return m.highlight(sb.String(), selected)
 }
 
 func padRight(s string, width int) string {
