@@ -61,6 +61,7 @@ ek -v   # show version
 | `p`             | page the highlighted file through `$PAGER` (`less` by default) |
 | `enter`         | open a new terminal: shell in a dir, `$EDITOR` on a file  |
 | `o`             | open in the OS-associated program (`xdg-open` / `open`)   |
+| `y`             | copy the absolute path of the selection to the clipboard  |
 | `H`             | toggle hidden files                                       |
 | `/`             | filter the current tree by name                           |
 | `ctrl-f`        | open the ripgrep search modal                             |

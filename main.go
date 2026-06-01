@@ -540,6 +540,53 @@ func openWith(path string) tea.Cmd {
 	}
 }
 
+// clipboardCommand returns the clipboard-copy utility and its arguments for the
+// current platform — each reads the text to copy from stdin: pbcopy on macOS,
+// clip on Windows, and the first available of wl-copy / xclip / xsel on
+// Linux/BSD. ok is false when no known utility is found in PATH, letting the
+// caller surface an install hint instead of spawning a doomed process.
+func clipboardCommand() (name string, args []string, ok bool) {
+	switch runtime.GOOS {
+	case "darwin":
+		return "pbcopy", nil, true
+	case "windows":
+		return "clip", nil, true
+	default:
+		candidates := []struct {
+			name string
+			args []string
+		}{
+			{"wl-copy", nil},
+			{"xclip", []string{"-selection", "clipboard"}},
+			{"xsel", []string{"--clipboard", "--input"}},
+		}
+		for _, c := range candidates {
+			if _, err := exec.LookPath(c.name); err == nil {
+				return c.name, c.args, true
+			}
+		}
+		return "", nil, false
+	}
+}
+
+type clipCopiedMsg struct {
+	path string
+	err  error
+}
+
+// copyToClipboard feeds text to the clipboard utility via stdin, reporting the
+// outcome as a clipCopiedMsg so the UI can confirm or show the failure.
+func copyToClipboard(name string, args []string, text string) tea.Cmd {
+	return func() tea.Msg {
+		c := exec.Command(name, args...)
+		c.Stdin = strings.NewReader(text)
+		if err := c.Run(); err != nil {
+			return clipCopiedMsg{path: text, err: err}
+		}
+		return clipCopiedMsg{path: text}
+	}
+}
+
 func (m model) Init() tea.Cmd { return nil }
 
 func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -553,6 +600,15 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.err != nil {
 			m.msg = msg.err.Error()
 			m.msgIsErr = true
+		}
+		return m, nil
+	case clipCopiedMsg:
+		if msg.err != nil {
+			m.msg = "copy failed: " + msg.err.Error()
+			m.msgIsErr = true
+		} else {
+			m.msg = "copied " + displayPath(msg.path)
+			m.msgIsErr = false
 		}
 		return m, nil
 	case searchTickMsg:
@@ -712,6 +768,18 @@ func (m model) onKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		return m, openPager(pager, n.path)
+
+	case "y":
+		if len(m.rows) == 0 {
+			return m, nil
+		}
+		name, args, ok := clipboardCommand()
+		if !ok {
+			m.msg = "no clipboard utility found (install wl-clipboard, xclip, or xsel)"
+			m.msgIsErr = true
+			return m, nil
+		}
+		return m, copyToClipboard(name, args, m.rows[m.cursor].path)
 
 	case "o":
 		if len(m.rows) == 0 {
@@ -1116,7 +1184,7 @@ func (m model) View() string {
 	case m.filter != "":
 		b.WriteString(helpStyle.Render(fmt.Sprintf("filter: %s  ·  esc clear", m.filter)))
 	default:
-		b.WriteString(helpStyle.Render("j/k move · h/l collapse/expand · ⌫ up · . root here · / filter · ^f rg · p page · H hidden · gg/G top/bot · space toggle · r reload · ⏎ edit/shell · o open · q quit"))
+		b.WriteString(helpStyle.Render("j/k move · h/l collapse/expand · ⌫ up · . root here · / filter · ^f rg · p page · H hidden · gg/G top/bot · space toggle · r reload · ⏎ edit/shell · o open · y copy path · q quit"))
 	}
 	return b.String()
 }
@@ -1228,6 +1296,7 @@ func usage() {
 	fmt.Println("  o             open in the OS-associated program (xdg-open/open):")
 	fmt.Println("                  on dir  → file manager")
 	fmt.Println("                  on file → e.g. an image in Krita")
+	fmt.Println("  y             copy the absolute path of the selection to the clipboard")
 	fmt.Println("  .             re-root tree at the highlighted folder")
 	fmt.Println("  p             page the highlighted file through $PAGER (less)")
 	fmt.Println("  H             toggle hidden files")
