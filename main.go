@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -179,6 +180,12 @@ type model struct {
 	msgIsErr   bool
 	gPending   bool
 
+	// Tree filter state. When filtering is true the bottom prompt accepts
+	// keystrokes that edit filter; when filter is non-empty the tree is
+	// narrowed to matching names and their ancestors.
+	filtering bool
+	filter    string
+
 	// Search modal state.
 	searching    bool
 	query        string
@@ -230,22 +237,74 @@ func newModel(root string) (model, error) {
 
 func (m *model) rebuildRows() {
 	m.rows = m.rows[:0]
-	var walk func(*node)
-	walk = func(n *node) {
-		m.rows = append(m.rows, n)
-		if n.isDir && n.expanded {
-			for _, c := range n.children {
-				walk(c)
+	if m.filter != "" {
+		m.buildFilteredRows()
+	} else {
+		var walk func(*node)
+		walk = func(n *node) {
+			m.rows = append(m.rows, n)
+			if n.isDir && n.expanded {
+				for _, c := range n.children {
+					walk(c)
+				}
 			}
 		}
+		walk(m.root)
 	}
-	walk(m.root)
 	if m.cursor >= len(m.rows) {
 		m.cursor = len(m.rows) - 1
 	}
 	if m.cursor < 0 {
 		m.cursor = 0
 	}
+}
+
+// buildFilteredRows walks the loaded tree, ignoring expanded state, and keeps
+// the root plus any node that matches the filter or has a matching descendant.
+// Ancestors of matches are retained so the tree structure stays legible.
+func (m *model) buildFilteredRows() {
+	var walk func(*node)
+	walk = func(n *node) {
+		m.rows = append(m.rows, n)
+		if n.isDir {
+			for _, c := range n.children {
+				if m.subtreeMatches(c) {
+					walk(c)
+				}
+			}
+		}
+	}
+	walk(m.root)
+}
+
+// matchesFilter reports whether n's name contains the filter (case-insensitive).
+func (m *model) matchesFilter(n *node) bool {
+	return strings.Contains(strings.ToLower(n.name), strings.ToLower(m.filter))
+}
+
+// subtreeMatches reports whether n or any of its loaded descendants matches.
+func (m *model) subtreeMatches(n *node) bool {
+	if m.matchesFilter(n) {
+		return true
+	}
+	if n.isDir {
+		return slices.ContainsFunc(n.children, m.subtreeMatches)
+	}
+	return false
+}
+
+// cursorToFirstMatch parks the cursor on the first row that matches the filter
+// (skipping the root), falling back to the top when nothing matches.
+func (m *model) cursorToFirstMatch() {
+	for i, r := range m.rows {
+		if r != m.root && m.matchesFilter(r) {
+			m.cursor = i
+			m.ensureVisible()
+			return
+		}
+	}
+	m.cursor = 0
+	m.ensureVisible()
 }
 
 // clampOffset scrolls offset so cursor stays within a viewport of height h.
@@ -532,6 +591,9 @@ func (m model) onKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if m.searching {
 		return m.onSearchKey(msg)
 	}
+	if m.filtering {
+		return m.onFilterKey(msg)
+	}
 	m.msg = ""
 	m.msgIsErr = false
 	key := msg.String()
@@ -605,7 +667,7 @@ func (m model) onKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.rebuildRows()
 		m.ensureVisible()
 
-	case "/":
+	case "ctrl+f":
 		if _, err := exec.LookPath("rg"); err != nil {
 			m.msg = "ripgrep (rg) not found in PATH"
 			m.msgIsErr = true
@@ -618,6 +680,17 @@ func (m model) onKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.searchOffset = 0
 		m.searchStatus = ""
 		m.msg = ""
+
+	case "/":
+		m.filtering = true
+
+	case "esc":
+		if m.filter != "" || m.filtering {
+			m.filtering = false
+			m.filter = ""
+			m.rebuildRows()
+			m.ensureVisible()
+		}
 
 	case "backspace":
 		return m.goUp(), nil
@@ -731,6 +804,59 @@ func (m model) onSearchKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case tea.KeyRunes:
 		m.query += string(msg.Runes)
 		return m.scheduleSearch()
+	}
+	return m, nil
+}
+
+// onFilterKey edits the tree filter live. Runes extend the query and rebuild
+// the (narrowed) tree; arrows navigate the filtered rows; enter keeps the
+// filter applied and returns to normal navigation; esc clears it.
+func (m model) onFilterKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.Type {
+	case tea.KeyEsc, tea.KeyCtrlC:
+		m.filtering = false
+		m.filter = ""
+		m.rebuildRows()
+		m.ensureVisible()
+		return m, nil
+
+	case tea.KeyEnter:
+		m.filtering = false
+		return m, nil
+
+	case tea.KeyUp, tea.KeyCtrlP:
+		if m.cursor > 0 {
+			m.cursor--
+		}
+		m.ensureVisible()
+		return m, nil
+
+	case tea.KeyDown, tea.KeyCtrlN:
+		if m.cursor < len(m.rows)-1 {
+			m.cursor++
+		}
+		m.ensureVisible()
+		return m, nil
+
+	case tea.KeyBackspace, tea.KeyDelete:
+		if r := []rune(m.filter); len(r) > 0 {
+			m.filter = string(r[:len(r)-1])
+			m.rebuildRows()
+			m.cursorToFirstMatch()
+		}
+		return m, nil
+
+	case tea.KeySpace:
+		m.filter += " "
+		m.rebuildRows()
+		m.cursorToFirstMatch()
+		return m, nil
+
+	case tea.KeyRunes:
+		m.filter += string(msg.Runes)
+		m.rebuildRows()
+		m.cursorToFirstMatch()
+		return m, nil
 	}
 	return m, nil
 }
@@ -979,12 +1105,18 @@ func (m model) View() string {
 
 	b.WriteString("\n")
 	switch {
+	case m.filtering:
+		b.WriteString(pathStyle.Render("/"))
+		b.WriteString(m.filter)
+		b.WriteString(cursorStyle.Render(" "))
 	case m.msg != "" && m.msgIsErr:
 		b.WriteString(errStyle.Render(m.msg))
 	case m.msg != "":
 		b.WriteString(helpStyle.Render(m.msg))
+	case m.filter != "":
+		b.WriteString(helpStyle.Render(fmt.Sprintf("filter: %s  ·  esc clear", m.filter)))
 	default:
-		b.WriteString(helpStyle.Render("j/k move · h/l collapse/expand · ⌫ up · . root here · / rg · p page · H hidden · gg/G top/bot · space toggle · r reload · ⏎ edit/shell · o open · q quit"))
+		b.WriteString(helpStyle.Render("j/k move · h/l collapse/expand · ⌫ up · . root here · / filter · ^f rg · p page · H hidden · gg/G top/bot · space toggle · r reload · ⏎ edit/shell · o open · q quit"))
 	}
 	return b.String()
 }
@@ -1099,7 +1231,9 @@ func usage() {
 	fmt.Println("  .             re-root tree at the highlighted folder")
 	fmt.Println("  p             page the highlighted file through $PAGER (less)")
 	fmt.Println("  H             toggle hidden files")
-	fmt.Println("  /             open the ripgrep search modal")
+	fmt.Println("  /             filter the current tree by name")
+	fmt.Println("                  type to narrow live; ↑↓ navigate; ⏎ keeps filter; esc clears")
+	fmt.Println("  ctrl-f        open the ripgrep search modal")
 	fmt.Println("                  type to filter live; ↑↓ navigate; ⏎ opens at line; esc cancels")
 	fmt.Println("  r             reload tree")
 	fmt.Println("  q / ctrl-c    quit")

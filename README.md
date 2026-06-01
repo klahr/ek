@@ -62,14 +62,22 @@ ek -v   # show version
 | `enter`         | open a new terminal: shell in a dir, `$EDITOR` on a file  |
 | `o`             | open in the OS-associated program (`xdg-open` / `open`)   |
 | `H`             | toggle hidden files                                       |
-| `/`             | open the ripgrep search modal                             |
+| `/`             | filter the current tree by name                           |
+| `ctrl-f`        | open the ripgrep search modal                             |
 | `r`             | reload the tree                                           |
 | `q` / `ctrl-c`  | quit                                                      |
 
+### Filter
+
+Press `/` to filter the current tree by name. Type to narrow the tree live to
+matching entries (and their parent folders); navigate with `↑`/`↓` (or
+`ctrl-p`/`ctrl-n`). Press `enter` to keep the filter applied and return to
+normal navigation, or `esc` to clear it.
+
 ### Search
 
-Press `/` to open a live, debounced ripgrep search rooted at the current tree.
-Type to filter, navigate hits with `↑`/`↓` (or `ctrl-p`/`ctrl-n`), press
+Press `ctrl-f` to open a live, debounced ripgrep search rooted at the current
+tree. Type to filter, navigate hits with `↑`/`↓` (or `ctrl-p`/`ctrl-n`), press
 `enter` to open the selected match at its line in `$EDITOR`, and `esc` to
 cancel.
 
