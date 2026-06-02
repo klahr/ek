@@ -129,6 +129,8 @@ type node struct {
 	path     string
 	name     string
 	isDir    bool
+	size     int64
+	mode     os.FileMode
 	depth    int
 	parent   *node
 	children []*node
@@ -149,10 +151,18 @@ func (n *node) load(showHidden bool) error {
 		if !showHidden && strings.HasPrefix(e.Name(), ".") {
 			continue
 		}
+		var size int64
+		var mode os.FileMode
+		if info, err := e.Info(); err == nil {
+			size = info.Size()
+			mode = info.Mode()
+		}
 		kids = append(kids, &node{
 			path:   filepath.Join(n.path, e.Name()),
 			name:   e.Name(),
 			isDir:  e.IsDir(),
+			size:   size,
+			mode:   mode,
 			depth:  n.depth + 1,
 			parent: n,
 		})
@@ -226,7 +236,7 @@ func newModel(root string) (model, error) {
 	if !info.IsDir() {
 		return model{}, fmt.Errorf("%s is not a directory", abs)
 	}
-	r := &node{path: abs, name: filepath.Base(abs), isDir: true, expanded: true}
+	r := &node{path: abs, name: filepath.Base(abs), isDir: true, size: info.Size(), mode: info.Mode(), expanded: true}
 	if err := r.load(false); err != nil {
 		return model{}, err
 	}
@@ -1041,6 +1051,10 @@ func (m model) setRootToSelection() model {
 // On a load error it records the error and leaves the old root in place.
 func (m *model) reroot(target string) {
 	r := &node{path: target, name: filepath.Base(target), isDir: true, expanded: true}
+	if info, err := os.Stat(target); err == nil {
+		r.size = info.Size()
+		r.mode = info.Mode()
+	}
 	if !m.loadNode(r) {
 		return
 	}
@@ -1163,8 +1177,19 @@ func (m model) View() string {
 
 	avail := m.viewportHeight()
 	end := min(m.offset+avail, len(m.rows))
+	// Align the perms/size column just past the widest name currently on
+	// screen, so it tracks the filenames rather than the terminal edge.
+	metaCol := 0
+	if m.width > 0 {
+		for i := m.offset; i < end; i++ {
+			if w := lipgloss.Width(m.rowLeft(m.rows[i])); w > metaCol {
+				metaCol = w
+			}
+		}
+		metaCol += 2
+	}
 	for i := m.offset; i < end; i++ {
-		b.WriteString(m.renderRow(m.rows[i], i == m.cursor))
+		b.WriteString(m.renderRow(m.rows[i], i == m.cursor, metaCol))
 		b.WriteString("\n")
 	}
 	for i := end - m.offset; i < avail; i++ {
@@ -1246,7 +1271,8 @@ func (m model) highlight(line string, selected bool) string {
 	return cursorStyle.Render(padRight(line, w))
 }
 
-func (m model) renderRow(n *node, selected bool) string {
+// rowLeft renders the tree portion of a row: indentation, glyph, and name.
+func (m model) rowLeft(n *node) string {
 	var sb strings.Builder
 	for i := 0; i < n.depth; i++ {
 		sb.WriteString("  ")
@@ -1267,7 +1293,48 @@ func (m model) renderRow(n *node, selected bool) string {
 		style = dirStyle
 	}
 	sb.WriteString(style.Render(icon + "  " + label))
-	return m.highlight(sb.String(), selected)
+	return sb.String()
+}
+
+// renderRow draws one tree row. metaCol is the column at which the perms/size
+// column begins — set just past the longest visible name so the metadata sits
+// close to the filenames rather than against the terminal's right edge. A
+// metaCol of 0 (or a terminal too narrow to fit the column) omits the metadata.
+func (m model) renderRow(n *node, selected bool, metaCol int) string {
+	line := m.rowLeft(n)
+	if metaCol > 0 {
+		meta := fileMeta(n)
+		if metaCol+lipgloss.Width(meta) <= m.width {
+			pad := max(1, metaCol-lipgloss.Width(line))
+			line += strings.Repeat(" ", pad) + helpStyle.Render(meta)
+		}
+	}
+	return m.highlight(line, selected)
+}
+
+// formatSize renders a byte count in a compact, right-sizable form: plain
+// bytes under 1K, otherwise one decimal with a binary (1024-based) unit.
+func formatSize(n int64) string {
+	const unit = 1024
+	if n < unit {
+		return fmt.Sprintf("%dB", n)
+	}
+	div, exp := int64(unit), 0
+	for v := n / unit; v >= unit; v /= unit {
+		div *= unit
+		exp++
+	}
+	return fmt.Sprintf("%.1f%c", float64(n)/float64(div), "KMGTPE"[exp])
+}
+
+// fileMeta formats the trailing perms/size column for a row. Directory sizes
+// are meaningless (just the directory entry's own block), so they show "-".
+func fileMeta(n *node) string {
+	size := "-"
+	if !n.isDir {
+		size = formatSize(n.size)
+	}
+	return fmt.Sprintf("%s %7s", n.mode.String(), size)
 }
 
 func padRight(s string, width int) string {

@@ -7,6 +7,10 @@ Browse a directory tree with familiar vim motions, search across files with
 [ripgrep](https://github.com/BurntSushi/ripgrep), and open files in your
 `$EDITOR` or drop into a shell — each in a fresh terminal window.
 
+Each row shows its mode bits and size in a column aligned just past the longest
+visible name (directories show `-` for size); the column is hidden
+automatically when the terminal is too narrow to fit it.
+
 ## Install
 
 ```sh
