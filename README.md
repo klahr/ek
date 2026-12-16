@@ -30,7 +30,7 @@ installing, use `go run git.sr.ht/~klahr/ek@latest`.
 ### From source
 
 ```sh
-git clone https://git.sr.ht/~klahr/ek
+git clone https://github.com/klahr/ek
 cd ek
 go build -o ek .
 ```
